@@ -1,0 +1,103 @@
+# Two simulated regions (datacenters) on one machine.
+# dc1 = cassandra-dc1-1 + cassandra-dc1-2, dc2 = cassandra-dc2-1 + cassandra-dc2-2.
+# GossipingPropertyFileSnitch reads each node's dc/rack from
+# CASSANDRA_DC / CASSANDRA_RACK, which is how Cassandra learns the topology
+# that NetworkTopologyStrategy replicates across.
+#
+# Usage:
+#   docker compose up -d          # start both regions (takes ~1-2 min)
+#   docker compose exec cassandra-dc1-1 cqlsh -f /schema.cql
+#   docker compose stop cassandra-dc1-1 cassandra-dc1-2   # simulate dc1 failure
+#   docker compose down -v        # tear down
+
+services:
+  cassandra-dc1-1:
+    image: cassandra:4.1
+    container_name: cassandra-dc1-1
+    environment:
+      CASSANDRA_CLUSTER_NAME: session-store-cluster
+      CASSANDRA_DC: dc1
+      CASSANDRA_RACK: rack1
+      CASSANDRA_SEEDS: cassandra-dc1-1,cassandra-dc2-1
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      MAX_HEAP_SIZE: 512M
+      HEAP_NEWSIZE: 128M
+    ports:
+      - "9042:9042"
+    volumes:
+      - ./schema.cql:/schema.cql:ro
+      - dc1-1-data:/var/lib/cassandra
+
+  cassandra-dc1-2:
+    image: cassandra:4.1
+    container_name: cassandra-dc1-2
+    environment:
+      CASSANDRA_CLUSTER_NAME: session-store-cluster
+      CASSANDRA_DC: dc1
+      CASSANDRA_RACK: rack2
+      CASSANDRA_SEEDS: cassandra-dc1-1,cassandra-dc2-1
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      MAX_HEAP_SIZE: 512M
+      HEAP_NEWSIZE: 128M
+    ports:
+      - "9043:9042"
+    volumes:
+      - dc1-2-data:/var/lib/cassandra
+    depends_on:
+      - cassandra-dc1-1
+
+  cassandra-dc2-1:
+    image: cassandra:4.1
+    container_name: cassandra-dc2-1
+    environment:
+      CASSANDRA_CLUSTER_NAME: session-store-cluster
+      CASSANDRA_DC: dc2
+      CASSANDRA_RACK: rack1
+      CASSANDRA_SEEDS: cassandra-dc1-1,cassandra-dc2-1
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      MAX_HEAP_SIZE: 512M
+      HEAP_NEWSIZE: 128M
+    ports:
+      - "9044:9042"
+    volumes:
+      - dc2-1-data:/var/lib/cassandra
+    depends_on:
+      - cassandra-dc1-1
+
+  cassandra-dc2-2:
+    image: cassandra:4.1
+    container_name: cassandra-dc2-2
+    environment:
+      CASSANDRA_CLUSTER_NAME: session-store-cluster
+      CASSANDRA_DC: dc2
+      CASSANDRA_RACK: rack2
+      CASSANDRA_SEEDS: cassandra-dc1-1,cassandra-dc2-1
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      MAX_HEAP_SIZE: 512M
+      HEAP_NEWSIZE: 128M
+    ports:
+      - "9045:9042"
+    volumes:
+      - dc2-2-data:/var/lib/cassandra
+    depends_on:
+      - cassandra-dc2-1
+
+  api:
+    build: .
+    container_name: session-api
+    environment:
+      SESSION_STORE_MODE: cassandra
+      CASSANDRA_CONTACT_POINTS: cassandra-dc1-1,cassandra-dc2-1
+      LOCAL_DC: dc1
+      PORT: "5000"
+    ports:
+      - "5000:5000"
+    depends_on:
+      - cassandra-dc1-1
+      - cassandra-dc2-1
+
+volumes:
+  dc1-1-data:
+  dc1-2-data:
+  dc2-1-data:
+  dc2-2-data:
