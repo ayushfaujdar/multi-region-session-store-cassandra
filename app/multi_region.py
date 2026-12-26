@@ -24,20 +24,26 @@ class MultiRegionSessionRepository(SessionRepository):
         self.primary = primary
         self.secondary = secondary
         self.last_served_by: str | None = None  # for demo/observability
+        self.failovers_served = 0
 
     # -- helpers ---------------------------------------------------------
     def _write_both(self, fn):
         """Apply fn to both regions; succeed if at least one accepts."""
         errors = []
         result = None
+        served = None
         for repo in (self.primary, self.secondary):
             try:
                 result = fn(repo)
-                self.last_served_by = getattr(repo, "region", None)
+                if served is None:
+                    served = getattr(repo, "region", None)
             except RegionUnavailable as exc:
                 errors.append(exc)
         if len(errors) == 2:
             raise RegionUnavailable("both regions unavailable")
+        self.last_served_by = served
+        if errors:  # primary down, secondary accepted the write
+            self.failovers_served += 1
         return result
 
     def _read(self, fn):
@@ -48,6 +54,7 @@ class MultiRegionSessionRepository(SessionRepository):
         except RegionUnavailable:
             result = fn(self.secondary)  # failover read
             self.last_served_by = getattr(self.secondary, "region", None)
+            self.failovers_served += 1
             return result
 
     # -- interface -------------------------------------------------------
@@ -80,3 +87,49 @@ class MultiRegionSessionRepository(SessionRepository):
 
     def list_by_user(self, user_id: str) -> list[Session]:
         return self._read(lambda r: r.list_by_user(user_id))
+
+    # -- dashboard / region control --------------------------------------
+    def _by_name(self, name: str):
+        for repo in (self.primary, self.secondary):
+            if getattr(repo, "region", None) == name:
+                return repo
+        return None
+
+    def set_available(self, name: str, available: bool) -> bool:
+        repo = self._by_name(name)
+        if repo is None or not hasattr(repo, "available"):
+            return False
+        repo.available = available
+        return True
+
+    def status(self) -> dict:
+        regions = {}
+        seen: set[str] = set()
+        for repo in (self.primary, self.secondary):
+            name = getattr(repo, "region", "?")
+            count = repo.count_live() if hasattr(repo, "count_live") else 0
+            regions[name] = {
+                "available": bool(getattr(repo, "available", True)),
+                "sessions": count,
+            }
+            if hasattr(repo, "list_all"):
+                seen.update(x.session_id for x in repo.list_all())
+        return {
+            "regions": regions,
+            "total_sessions": len(seen),
+            "failovers_served": self.failovers_served,
+            "last_served_by": self.last_served_by,
+        }
+
+    def list_all(self) -> list[Session]:
+        """Union of sessions across regions (available regions only)."""
+        merged: dict[str, Session] = {}
+        for repo in (self.secondary, self.primary):
+            if getattr(repo, "available", True) and hasattr(repo, "list_all"):
+                for sess in repo.list_all():
+                    merged[sess.session_id] = sess
+        if not merged and not any(
+                getattr(r, "available", True)
+                for r in (self.primary, self.secondary)):
+            raise RegionUnavailable("both regions unavailable")
+        return sorted(merged.values(), key=lambda x: x.created_at, reverse=True)

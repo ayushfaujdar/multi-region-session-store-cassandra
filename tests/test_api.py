@@ -58,3 +58,35 @@ def test_create_without_user_id_is_400(client):
 
 def test_unknown_session_is_404(client):
     assert client.get("/sessions/does-not-exist").status_code == 404
+
+
+def test_dashboard_and_region_failover(client):
+    page = client.get("/")
+    assert page.status_code == 200
+    assert b"INT312" in page.data and b"12417634" in page.data
+
+    created = client.post("/sessions", json={"user_id": "u1"})
+    assert created.get_json()["served_by"] == "dc1"
+    sid = created.get_json()["session_id"]
+
+    assert client.post("/regions/dc1/kill").status_code == 200
+    status = client.get("/regions/status").get_json()
+    assert status["regions"]["dc1"]["available"] is False
+    assert status["regions"]["dc2"]["sessions"] == 1
+
+    # Existing session still readable, now served by dc2.
+    got = client.get(f"/sessions/{sid}")
+    assert got.status_code == 200
+    assert got.get_json()["served_by"] == "dc2"
+
+    # New login during outage is accepted by dc2.
+    created2 = client.post("/sessions", json={"user_id": "u2"})
+    assert created2.status_code == 201
+    assert created2.get_json()["served_by"] == "dc2"
+
+    listed = client.get("/sessions").get_json()
+    assert {s["user_id"] for s in listed} == {"u1", "u2"}
+
+    assert client.post("/regions/dc1/restore").status_code == 200
+    assert client.get("/regions/status").get_json()["failovers_served"] >= 2
+    assert client.post("/regions/nope/kill").status_code == 404

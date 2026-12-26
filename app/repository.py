@@ -115,3 +115,12 @@ class InMemorySessionRepository(SessionRepository):
                 s for s in (self._live(s) for s in list(self._store.values()))
                 if s is not None and s.user_id == user_id
             ]
+
+    # -- dashboard helpers (bypass availability so counts stay visible) --
+    def list_all(self) -> list[Session]:
+        with self._lock:
+            return [x for x in (self._live(v) for v in list(self._store.values()))
+                    if x is not None]
+
+    def count_live(self) -> int:
+        return len(self.list_all())

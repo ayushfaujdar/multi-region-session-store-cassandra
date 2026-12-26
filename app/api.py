@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import os
 
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 
+from .dashboard import DASHBOARD_HTML
 from .multi_region import MultiRegionSessionRepository
 from .repository import InMemorySessionRepository, RegionUnavailable, SessionNotFound
 from .service import InvalidToken, SessionService
@@ -38,6 +39,13 @@ def create_app(service: SessionService | None = None) -> Flask:
     svc = service or build_service()
     app.config["SESSION_SERVICE"] = svc
 
+    def served_by():
+        return getattr(svc.repo, "last_served_by", None) or svc.region
+
+    @app.get("/")
+    def dashboard():
+        return Response(DASHBOARD_HTML, mimetype="text/html")
+
     @app.get("/health")
     def health():
         return jsonify(status="ok",
@@ -57,6 +65,7 @@ def create_app(service: SessionService | None = None) -> Flask:
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
         out = session.to_public_dict()
+        out["served_by"] = served_by()
         out["token"] = raw_token  # shown once; only its hash is stored
         return jsonify(out), 201
 
@@ -69,7 +78,21 @@ def create_app(service: SessionService | None = None) -> Flask:
             return jsonify(error="session not found or expired"), 404
         except InvalidToken:
             return jsonify(error="invalid token"), 401
-        return jsonify(session.to_public_dict())
+        out = session.to_public_dict()
+        out["served_by"] = served_by()
+        return jsonify(out)
+
+    @app.get("/sessions")
+    def list_all_sessions():
+        repo = svc.repo
+        if not hasattr(repo, "list_all"):
+            return jsonify(error="listing not supported in this mode"), 501
+        out = []
+        for session in repo.list_all():
+            d = session.to_public_dict()
+            d["served_by"] = served_by()
+            out.append(d)
+        return jsonify(out)
 
     @app.patch("/sessions/<session_id>")
     def update_session(session_id):
@@ -94,12 +117,37 @@ def create_app(service: SessionService | None = None) -> Flask:
         deleted = svc.delete_session(session_id)
         if not deleted:
             return jsonify(error="session not found or expired"), 404
-        return jsonify(deleted=True)
+        return jsonify(deleted=True, served_by=served_by())
 
     @app.get("/users/<user_id>/sessions")
     def list_user_sessions(user_id):
         sessions = svc.list_user_sessions(user_id)
         return jsonify([s.to_public_dict() for s in sessions])
+
+    @app.get("/regions/status")
+    def regions_status():
+        repo = svc.repo
+        if hasattr(repo, "status"):
+            return jsonify(repo.status())
+        return jsonify(regions={svc.region: {"available": True, "sessions": 0}},
+                       total_sessions=0, failovers_served=0,
+                       last_served_by=svc.region)
+
+    @app.post("/regions/<name>/kill")
+    def region_kill(name):
+        return _region_ctl(name, False)
+
+    @app.post("/regions/<name>/restore")
+    def region_restore(name):
+        return _region_ctl(name, True)
+
+    def _region_ctl(name, available):
+        repo = svc.repo
+        if not hasattr(repo, "set_available") or \
+                not repo.set_available(name, available):
+            return jsonify(error=f"unknown region {name}"), 404
+        return jsonify(region=name, available=available,
+                       status=repo.status() if hasattr(repo, "status") else None)
 
     @app.errorhandler(RegionUnavailable)
     def region_down(exc):
